@@ -6,9 +6,11 @@
 
 Let your AI coding agent (Claude Code, Codex, Grok Build, ...) build Bethesda game mods: run xEdit scripts
 unattended, drive the Creation Kit (load, open cells, place and move objects, generate navmesh, save), read and
-write plugins, compile Papyrus and pack BA2 archives, with or without Mod Organizer 2. Built while restoring and
-updating real Fallout 4 mods ([Custom Legendary Modifications](https://www.nexusmods.com/fallout4/mods/5565),
-Sandbox Room), so every feature exists because a real modding task needed it.
+write plugins, build and edit NIF models, compile Papyrus, pack BA2 archives, and run the game itself to test the
+result, with or without Mod Organizer 2. Built while restoring and updating real Fallout 4 mods
+([Custom Legendary Modifications](https://www.nexusmods.com/fallout4/mods/5565),
+[Sandbox Room](https://www.nexusmods.com/fallout4/mods/109995)), so every feature exists because a real modding task
+needed it.
 
 **For modders who already work with an AI agent.** You describe the change; the agent makes it with these tools and
 checks the result. Setup is done by the agent too: it asks you for what it cannot find.
@@ -32,8 +34,9 @@ CK, Papyrus and archive commands.
 
 - A Creation Kit session always ends **closed without saving**, even when a step fails; ack never closes a CK you
   opened yourself (it may hold your unsaved work).
-- xEdit runs are **read-only unless asked to save**, and a saving run refuses to start while a Creation Kit that
-  could save over the same plugin is open.
+- xEdit runs are **read-only unless asked to save**, and a saving run refuses to start while the game runs or a
+  Creation Kit that could save over the same plugin is open. A save that fails anyway is reported as one, at once,
+  with its result moved out of Data.
 - **Unknown dialogs are never clicked**: they are captured with a screenshot for review.
 - Every Creation Kit save is **checked**: masters it added, navmeshes missing from the navmesh index, ESL form IDs
   out of range.
@@ -45,6 +48,7 @@ CK, Papyrus and archive commands.
 | xEdit runs, plugin read/write and checks | verified | profile only, untried |
 | Creation Kit automation | verified | not yet (needs checking against its CK) |
 | Papyrus compile, BA2 packing | verified | compile untried; Skyrim uses BSA, not BA2 |
+| Running the game (`ack game`), NIF building | verified | untried (NIF: Skyrim's format differs) |
 | Mod Organizer 2 | read-only xEdit runs verified; saving runs and the CK untried | untried |
 | Vortex | deploys into Data, so it should need nothing; untried | untried |
 
@@ -63,7 +67,10 @@ What differs between games lives in one place (`ack/games.py`), so other Creatio
 | `ack.papyrus` | Compile a mod's Papyrus scripts with the Creation Kit's compiler, against the vanilla sources only (F4SE's only when asked). |
 | `ack.mo2` | Mod Organizer 2: run xEdit and the CK inside MO2's virtual Data folder, and find which mod a file comes from. |
 | `ack.doctor` | Check the setup and say how to fix it; without a config, find the game folders and MO2 instances to fill one in. |
-| `ack.nif` | Inspect NIF models and patch length-prefixed strings (e.g. texture paths) while keeping the block table valid. |
+| `ack.nif` | Read and build NIF models: the scene tree (nodes, positions, collision, controllers, shapes with their vertex layout and bounds); change nodes (children, translation, rotation, scale, collision, controller, name); replace a shape's geometry in its own vertex layout with a new bounding sphere (`scene.set_geometry`), built from quads and boxes whose normals, tangents and winding light correctly (`geometry.Mesh`); patch texture paths. The block size table always stays right. |
+| `ack.plugin.dump` | Print one record with its subrecords decoded: reference positions and rotations in degrees, scale, base object, faction relations, attached scripts, keywords, linked refs, enable parents, form lists. |
+| `ack.game` | Run the game to test: launch it (through MO2 if you play that way) and wait until it really draws, type console commands, press keys (as DirectInput scan codes, only while the game is in front), take screenshots, tell a hang from loading, quit. Plus the Papyrus log switch. |
+| `ack.recorder` | A debug recorder for any mod: a test-only plugin whose quest script logs what happens in game to its own user log, from a template, with the steps to build it. |
 | `ack.ck` | Drive a running Creation Kit like a level designer: load plugins, open cells, select objects, set exact position/rotation/scale, move the camera (zoom, pan, orbit, or look from a bearing/elevation/distance), screenshot the render window, generate navmesh, compact form IDs, save. |
 
 ## Setup
@@ -91,6 +98,25 @@ python -m ack papyrus compile source/User --out data/Scripts # every script unde
 python -m ack ba2 pack stage "dist/MyMod - Main.ba2"         # stage/ is laid out like Data; all but Textures
 python -m ack ba2 pack stage "dist/MyMod - Textures.ba2" --textures
 python -m ack ba2 info "dist/MyMod - Textures.ba2"           # version, file count, tile modes (8 = PC layout)
+python -m ack plugin dump "MyMod.esp" MyRef01 MyFaction      # one record, decoded
+python -m ack nif dump "data/Meshes/MyMod/Door.nif"          # scene tree, collision, shapes and bounds
+python -m ack game launch --coc MyTestCell                   # start the game and load into a cell
+python -m ack game console "tgm" "player.moveto MyRef01" --shot console.png
+python -m ack game shot here.png                             # then status, key e, quit
+python -m ack recorder new "MyMod.esp" --namespace MyModDebug --source source/User --out work
+```
+
+Building a model in Python, e.g. a door leaf made into a closed slab that slides inside its wall:
+
+```python
+from ack.nif import Nif, scene, geometry
+nif = Nif(open('HitDoorLg01.nif', 'rb').read())
+leaf = scene.find(nif, 'Door02')
+scene.set_translation(nif, leaf, (0, 37, 0))
+m = geometry.Mesh()
+m.box((-122, 0, 0), (0, 8, 190), uv_per_unit=1 / 256)
+scene.set_geometry(nif, scene.find(nif, 'Door02:4'), m.vertices, m.triangles)
+open('Door.nif', 'wb').write(nif.to_bytes())
 ```
 
 ## Mod Organizer 2
@@ -203,6 +229,11 @@ xEdit shows dialogs (startup notices, "save changed files?") that normally need 
   runs close xEdit normally, and read-only runs terminate it once the script is done, which can never write
   anything.
 - Rules can still be limited to editing runs (`"when": "save"`) for any prompt that only makes sense there.
+- **Known errors end the run at once** (`"action": "fail:<outcome>"`): nothing is clicked, xEdit is stopped and
+  the report carries the dialog's text. The bundled rules catch a save that could not replace the plugin
+  (`save_error`; the game was holding it) and any other OK-only error box (`error_dialog`), which used to sit there
+  until the timeout and then read as done. A failed save's `<plugin>.save.<time>` is moved from Data into the run's
+  `unsaved/` folder.
 - Buttons are pressed with Windows messages, not the mouse: it works in the background and never touches
   other windows.
 
@@ -231,6 +262,8 @@ the CK exe and main window class, the My Games folder and custom ini, light-plug
   so common edits no longer need xEdit at all; xEdit stays as the independent validator.
 - An MCP server exposing these tools to any agent.
 - Mod Organizer 2: verify saving xEdit runs and the Creation Kit through MO2.
+- `ack.nif`: collision shapes (bhkPhysicsSystem) built to match new geometry, not only kept from the template.
+- `ack game`: read console replies as text (today: a screenshot of the console).
 - `ack.ck`: gizmo moves in the render window.
 - Verify `ack.ck`'s save-prompt answer on close with unsaved changes (closing has so far always found nothing to
   save; terminating covers it either way).

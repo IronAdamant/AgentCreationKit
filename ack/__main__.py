@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import shlex
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -80,6 +81,84 @@ def cmd_plugin_info(a):
     return 0
 
 
+def cmd_plugin_dump(a):
+    from .plugin import Plugin
+    from .plugin.dump import dump, find
+    p = Plugin.load(_data_path(a.path))
+    code = 0
+    for what in a.records:
+        try:
+            print(dump(p, find(p, what)))
+        except KeyError as e:
+            print(f'error: {e.args[0]}')
+            code = 1
+    return code
+
+
+def cmd_nif_dump(a):
+    from .nif import Nif, scene
+    path = Path(a.path)
+    if not path.exists():
+        path = _data_path(a.path)
+    nif = Nif(path.read_bytes())
+    print(f'{path.name}: {nif.num_blocks} blocks, {len(nif.strings)} strings, BS version {nif.bs_version}')
+    if a.blocks:
+        print(scene.blocks_table(nif))
+    print(scene.tree(nif))
+    if a.strings:
+        for i, typ, s in nif.sized_strings():
+            print(f'  {i} {typ}: {s}')
+    return 0
+
+
+def cmd_recorder(a):
+    from . import config, recorder
+    print(recorder.new(a.master, a.namespace, Path(a.source), Path(a.out), config.load().game, a.log))
+    return 0
+
+
+def cmd_game(a):
+    from . import config
+    from .game import driver
+    cfg = config.load()
+    try:
+        if a.cmd == 'launch':
+            st = driver.launch(cfg, timeout=a.timeout)
+            print('ready:', st.summary())
+            if a.coc:
+                driver.key(cfg, 'space')   # past the title screen's "press any key" (harmless in the menu)
+                time.sleep(3)
+                driver.console(cfg, [f'coc {a.coc}'])
+                print(f'loading {a.coc}')
+        elif a.cmd == 'status':
+            print(driver.status(cfg).summary())
+        elif a.cmd == 'focus':
+            driver.focus(cfg)
+            print('in front')
+        elif a.cmd == 'console':
+            driver.console(cfg, a.commands, shot=a.shot, pause=a.pause)
+            print('ran', len(a.commands), 'command(s)' + (f'; console captured to {a.shot}' if a.shot else ''))
+        elif a.cmd == 'key':
+            driver.focus(cfg)
+            for k in a.keys:
+                driver.key(cfg, k, a.hold)
+        elif a.cmd == 'shot':
+            print(driver.screenshot(cfg, a.out))
+        elif a.cmd == 'wait':
+            time.sleep(a.seconds)
+            st = driver.status(cfg)
+            print(st.summary())
+            return 1 if not st.running or st.hung else 0
+        elif a.cmd == 'quit':
+            gone = driver.quit_game(cfg, force=a.force)
+            print('the game has quit' if gone else 'the game is still running')
+            return 0 if gone else 1
+    except driver.GameError as e:
+        print(f'error: {e}')
+        return 1
+    return 0
+
+
 def _data_path(name: str) -> Path:
     """A plugin path, or a bare file name in the game's Data folder (through MO2's mods when "mo2" is set)."""
     if Path(name).exists():
@@ -110,7 +189,11 @@ def cmd_where(a):
 
 
 def cmd_papyrus_compile(a):
-    from .papyrus import compile_scripts
+    from . import config
+    from .papyrus import compile_scripts, release_warnings
+    if not a.debug:
+        for w in release_warnings(Path(a.source), a.scripts or None, config.load()):
+            print(w)
     results = compile_scripts(Path(a.source), Path(a.out), a.scripts or None, a.imports, a.debug, a.f4se)
     for c in results:
         print(f'compiled {c.script} -> {c.pex}' if c.pex else f'FAILED {c.script}:\n{c.output}')
@@ -330,11 +413,49 @@ def build_parser() -> argparse.ArgumentParser:
     i = p.add_parser('info')
     i.add_argument('path')
     i.set_defaults(func=cmd_plugin_info)
+    du = p.add_parser('dump', help='one record, its subrecords decoded (positions, scale, faction relations, '
+                                   'scripts, keywords, links); the rest as hex')
+    du.add_argument('path', help='plugin path, or a file name in the Data folder')
+    du.add_argument('records', nargs='+', help='editor IDs, or form IDs in hex as stored in the file')
+    du.set_defaults(func=cmd_plugin_dump)
     ch = p.add_parser('check', help='masters, navmesh index and light-plugin ID range: the things a CK save breaks')
     ch.add_argument('path', help='plugin path, or a file name in the Data folder')
     ch.add_argument('--masters', nargs='+', metavar='MASTER', help='the exact master list it must have')
     ch.add_argument('--game', help='game profile (default: config.local.json)')
     ch.set_defaults(func=cmd_plugin_check)
+
+    nf = sub.add_parser('nif', help='NIF models').add_subparsers(dest='cmd', required=True)
+    nd = nf.add_parser('dump', help='the scene tree: nodes, positions, collision, controllers, shapes with vertex '
+                                    'counts, layout and bounds')
+    nd.add_argument('path', help='a .nif file, or a Data-relative path (loose files only)')
+    nd.add_argument('--blocks', action='store_true', help='also list every block with its size')
+    nd.add_argument('--strings', action='store_true', help='also list the paths inside blocks (textures, materials)')
+    nd.set_defaults(func=cmd_nif_dump)
+
+    gm = sub.add_parser('game', help='run the game to test a mod: launch, console, keys, screenshots, hang check '
+                                     '(input goes to the game only when it is in front)'
+                        ).add_subparsers(dest='cmd', required=True)
+    gl = gm.add_parser('launch', help='start the game (config game_launch, else MO2 or the loader) and wait until '
+                                      'it draws; a running game is used as it is')
+    gl.add_argument('--coc', metavar='CELL', help='then load into this cell from the main menu')
+    gl.add_argument('--timeout', type=float, default=240)
+    gm.add_parser('status', help='running, in front, drawing or black, hung')
+    gm.add_parser('focus', help='bring the game to the front')
+    gc = gm.add_parser('console', help='open the console, run these commands, close it')
+    gc.add_argument('commands', nargs='+')
+    gc.add_argument('--shot', metavar='PNG', help='capture the console before closing it (to read the replies)')
+    gc.add_argument('--pause', type=float, default=0.8, help='seconds after each command')
+    gk = gm.add_parser('key', help='press keys (DirectInput scan codes): e, space, tab, esc, w, up, f5 ...')
+    gk.add_argument('keys', nargs='+')
+    gk.add_argument('--hold', type=float, default=0.08, help='seconds to hold each (e.g. 1.5 to walk)')
+    gs = gm.add_parser('shot', help='save the game window as a PNG (refuses a black capture)')
+    gs.add_argument('out')
+    gw = gm.add_parser('wait', help='wait, then report status (exit 1 if the game hung or exited)')
+    gw.add_argument('seconds', type=float)
+    gq = gm.add_parser('quit', help='quit through the console (qqq), killing it if it hangs')
+    gq.add_argument('--force', action='store_true', help='kill it straight away')
+    for p_ in gm.choices.values():
+        p_.set_defaults(func=cmd_game)
 
     b = sub.add_parser('ba2', help='BA2 archives').add_subparsers(dest='cmd', required=True)
     e = b.add_parser('extract')
@@ -365,7 +486,7 @@ def build_parser() -> argparse.ArgumentParser:
     pc.add_argument('--out', required=True, help='where the .pex files go, e.g. data/Scripts')
     pc.add_argument('--import', dest='imports', action='append', default=[], metavar='DIR',
                     help='more source folders to compile against (before the vanilla ones)')
-    pc.add_argument('--debug', action='store_true', help='keep Debug.Trace calls (release builds strip them)')
+    pc.add_argument('--debug', action='store_true', help='keep Debug calls (release builds strip them: in Fallout 4 all of them, Notification and MessageBox too)')
     pc.add_argument('--f4se', action='store_true', help="compile against F4SE's script sources (the mod will "
                                                         'need F4SE)')
     pc.set_defaults(func=cmd_papyrus_compile)
@@ -420,6 +541,17 @@ def build_parser() -> argparse.ArgumentParser:
         p_.add_argument('--masters', nargs='+', metavar='MASTER', help='the exact master list it must have')
     for p_ in k.choices.values():
         p_.set_defaults(func=cmd_ck)
+
+    rc = sub.add_parser('recorder', help='debug recorder: a test-only plugin whose quest script logs what happens in '
+                                         'game').add_subparsers(dest='cmd', required=True)
+    rn_ = rc.add_parser('new', help='write the recorder script (from the template) and its build spec, and print '
+                                    'the steps to build it')
+    rn_.add_argument('master', help="the mod's plugin, e.g. \"My Mod.esp\" (the recorder's master)")
+    rn_.add_argument('--namespace', required=True, help='script namespace for the recorder, e.g. MyModDebug')
+    rn_.add_argument('--source', required=True, help="the mod's Papyrus source root (e.g. source/User)")
+    rn_.add_argument('--out', required=True, help='where the build spec goes (e.g. work)')
+    rn_.add_argument('--log', help='user log name (default: the namespace)')
+    rn_.set_defaults(func=cmd_recorder)
 
     pl = sub.add_parser('papyrus-log', help="switch the game's Papyrus script log on/off (its custom ini, e.g. Fallout4Custom.ini)")
     pl.add_argument('state', nargs='?', choices=['on', 'off'], help='omit to show the current state')

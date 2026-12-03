@@ -20,8 +20,9 @@ can lose their work. Keep it that way: the rules below are what makes that true.
 
 ## Rules
 
-1. **Ask before driving the Creation Kit.** `ack ck` brings the CK to the front and uses the real mouse and
-   keyboard for the render window and the Reference dialog. Confirm that nobody is using the PC first.
+1. **Ask before driving the Creation Kit or the game.** `ack ck` and `ack game` bring their window to the front
+   and use the real mouse and keyboard. Confirm that nobody is using the PC first. `ack game` sends keys only
+   while the game is the window in front, so a key never lands in another program.
 2. **The CK never saves except through `ck save` or `ck compact`**, which check the written plugin. Prefer
    `python -m ack ck run steps.txt`: one session that always ends with the CK closed without saving. After single
    commands, end with `python -m ack ck close`. Never `ck close --force` without the user's OK: it throws away
@@ -29,8 +30,9 @@ can lose their work. Keep it that way: the rules below are what makes that true.
 3. **xEdit runs are read-only unless you pass `--save`**, and `--save` is only for the user's own mod. Never save
    an official master (Fallout4.esm, the DLC), another author's mod, or anything in the game's archives.
    Before an editing run, make sure the plugin is committed to the mod's git repo or backed up.
-4. **A refusal (exit code 2) is a safety stop, not an obstacle.** ack refuses, for example, an xEdit save while a
-   Creation Kit that could save over the plugin is open. Report it to the user. Do not work around it (do not
+4. **A refusal (exit code 2) is a safety stop, not an obstacle.** ack refuses, for example, an xEdit save while the
+   game runs (it holds the plugins open, so the save cannot replace the file) or while a Creation Kit that could
+   save over the plugin is open. Report it to the user. Do not work around it (do not
    kill a CK you did not start).
 5. **Read every check result.** `ck save`, `ck compact` and `plugin check` exit 1 on a problem: a master the save
    added, a navmesh missing from the navmesh index (NAVI), an ESL form ID out of range. Fix it before going on.
@@ -38,6 +40,9 @@ can lose their work. Keep it that way: the rules below are what makes that true.
 6. **Unknown dialogs are never clicked.** If an xEdit run stops on one, open the captured screenshot
    (`unknown_*.bmp` in the run folder) and show the user. Add a rule to `ack/xedit/rules.json` only when the
    dialog and the effect of the button are understood, and never one that agrees to save in a read-only run.
+   A known error that should end the run is a `fail:<outcome>` rule: nothing is clicked, the run stops at once
+   and reports the dialog's text (a failed save reads `save_error`, its leftover `<plugin>.save.*` moved out of
+   Data into the run's `unsaved/` folder).
 7. **Leave the game install alone** apart from the mod being worked on: not the vanilla script sources
    (Data/Scripts/Source/Base), not the vanilla archives, not other mods' files.
 8. **Uploading and publishing are the user's.** Prepare the files; they upload them (Nexus, Bethesda.net).
@@ -62,6 +67,11 @@ can lose their work. Keep it that way: the rules below are what makes that true.
 | Debug scripts in game | `python -m ack papyrus-log on`, the user plays, read the log, then `papyrus-log off` |
 | Pack the release archives | `python -m ack ba2 pack stage "dist/MyMod - Main.ba2"` and `... --textures` |
 | Look inside an archive | `python -m ack ba2 info X.ba2 --files`; `ba2 extract` for vanilla assets |
+| Read one record (positions, scale, faction relations, scripts, links) | `python -m ack plugin dump MyMod.esp MyRef01 0x01000F2A` |
+| Look inside a model (nodes, collision, shapes, bounds) | `python -m ack nif dump path/to/model.nif [--blocks] [--strings]` |
+| Make or change a model | Python: `ack.nif` (`scene`: nodes, children, collision, controllers, shape geometry; `geometry`: quads and boxes lit the right way) |
+| Test in game | `python -m ack game launch --coc MyCell`, `game console "tgm" "player.moveto MyRef"`, `game key e`, `game shot x.png`, `game status`, `game quit` |
+| Log what happens in game while testing | `python -m ack recorder new MyMod.esp --namespace MyModDebug --source source/User --out work`, then the steps it prints |
 
 `python -m ack xedit scripts` lists the bundled xEdit scripts; each one's header in `ack/xedit/scripts/` explains
 its file format (`apply_edits.pas`, `build.pas`). A mod can keep its own `.pas` templates and run them by path.
@@ -96,14 +106,27 @@ loose assets as they go in Data), the spec or edits files that build the plugin,
 - **Consoles**: Xbox archives must come from the Creation Kit's Generate when uploading to Bethesda.net (Archive2's
   Xbox format shows pink textures). PlayStation allows no custom scripts or assets.
 - **Papyrus**: scripts are compiled against the vanilla sources only, so the mod never needs F4SE by accident;
-  `--f4se` is for mods meant to need it. Release builds strip `Debug.Trace`; use `--debug` while testing.
+  `--f4se` is for mods meant to need it. In Fallout 4 a release build (`-release`) strips **every** `Debug.` call,
+  `Debug.Notification` and `Debug.MessageBox` included: the whole Debug script is DebugOnly. `papyrus compile`
+  warns about each player-facing one; show player messages with a Message form (`.Show()`). Use `--debug` while
+  testing. Other gotchas met on real work: `Utility.GetCurrentRealTime()` restarts at 0 every game launch (a time
+  saved in a save game is from another launch); a script's lock is released while it calls a native function on
+  another object, so two events of one script can interleave there; `CallFunctionNoWait` runs a slow native call
+  (e.g. `EnableAI` on many actors) without waiting for each.
+- **The game** (`ack game`): launched through MO2, `ModOrganizer.exe run` returns only when the game exits, so
+  ack starts it detached. The window appears long before the menu: `launch` waits until it draws. Captures copy
+  the screen: with the monitor off or the game minimised they are black, and `game shot` refuses them. A hang
+  shows as `HUNG` or a window that stays black in `game status`; `game quit` kills a hung game.
+- **NIF models**: blocks taken off a node stay in the file unused (harmless). A shape with segments (bytes after
+  its triangles) or skinning cannot have its geometry replaced by `ack.nif.scene.set_geometry`; it says so.
 - **Other games**: `ack/games.py` lists what each profile has been verified for (`verified`). Anything else is
   untried: go slowly, read every output, and tell the user it is a first run.
 
 ## When something fails
 
 - An xEdit run: its folder (in `work_dir`, named after the time and script) holds `report.json`, `xedit_log.txt`
-  (script errors), `unknown_*.bmp` (dialogs it would not click) and `timeout_main_window.bmp`.
+  (script errors), `unknown_*.bmp` (dialogs it would not click), `timeout_main_window.bmp` and, after a failed
+  save, `unsaved/` (the edit xEdit could not put in place).
 - The Creation Kit: `python -m ack ck shot --main x.png` shows the whole window; `ck status` the active file,
   selection and camera.
 - Do not retry the same failing command in a loop. Read the output, say what you found, and ask if it is unclear.
