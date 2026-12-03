@@ -29,7 +29,8 @@ class Rule:
     cls:     optional regex the window class must fully match
     text:    optional regex that must match one of the window's text controls
     buttons: captions that must all be present (case-insensitive, '&' ignored)
-    action:  'click:<caption>' | 'close' | 'ignore' | 'main' (marks xEdit's main window)
+    action:  'click:<caption>' | 'close' | 'ignore' | 'main' (marks xEdit's main window) |
+             'fail:<outcome>' (a known error: nothing is clicked; the run stops with that outcome, e.g. save_error)
     when:    'always' | 'save' (only in runs that want changes saved) | 'nosave'
     """
     name: str
@@ -61,7 +62,7 @@ def load_rules(path: Path = RULES_FILE) -> list[Rule]:
 @dataclass
 class Event:
     t: float
-    kind: str          # 'action' | 'unknown' | 'main'
+    kind: str          # 'action' | 'unknown' | 'main' | 'failure'
     rule: str | None
     title: str
     cls: str
@@ -76,6 +77,8 @@ class DialogWatcher:
         self.rules = rules if rules is not None else load_rules()
         self.events: list[Event] = []
         self.main_hwnd: int | None = None
+        self.failure: str | None = None       # set by a 'fail:' rule: the outcome the run ends with
+        self.failure_text: str = ''           # that dialog's text
         self._seen: set[int] = set()
         self._acted: set[tuple[int, str]] = set()
 
@@ -114,6 +117,12 @@ class DialogWatcher:
             if rule.action == 'ignore' or (w.hwnd, rule.action) in self._acted:
                 continue
             self._acted.add((w.hwnd, rule.action))
+            if rule.action.startswith('fail:'):
+                # left open and untouched: the runner stops xEdit; the text says what went wrong
+                self.failure = self.failure or rule.action[5:]
+                self.failure_text = self.failure_text or ' '.join(w.texts)
+                self._record('failure', rule.name, w, ' '.join(w.texts)[:300])
+                continue
             if rule.action == 'close':
                 win32.close(w.hwnd)
                 self._record('action', rule.name, w, 'closed')

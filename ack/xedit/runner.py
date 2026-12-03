@@ -42,18 +42,25 @@ class RunReport:
     target: str
     save: bool
     out_dir: str
-    outcome: str = 'pending'        # done | script_error | save_error | timeout | crashed | not_started
+    outcome: str = 'pending'        # done | script_error | save_error | error_dialog | timeout | crashed | not_started
     seconds: float = 0.0
     exit_code: int | None = None
     events: list = field(default_factory=list)
     unknown_dialogs: list = field(default_factory=list)
     outputs: list = field(default_factory=list)
     saved_to: str = ''              # save runs: where the target plugin is now (under MO2: which mod, or overwrite)
+    failure: str = ''               # the error xEdit showed, when a known error dialog stopped the run
+    unsaved: list = field(default_factory=list)  # <plugin>.save.<time> files a failed save left, moved here
 
     def summary(self) -> str:
         lines = [f'{self.script} on {self.target}: {self.outcome} in {self.seconds:.0f}s (save={self.save})']
         for e in self.events:
             lines.append(f'  [{e["kind"]}] {e["title"]!r} ({e["cls"]}) {e["rule"] or ""} {e["detail"]}')
+        if self.failure:
+            lines.append(f'  xEdit showed: {self.failure}')
+        for u in self.unsaved:
+            lines.append(f'  the save did not replace the plugin: its result was left as {u["name"]}, moved to {u["moved_to"]} '
+                         f'(the plugin itself is unchanged)')
         if self.unknown_dialogs:
             lines.append(f'  {len(self.unknown_dialogs)} unknown dialog(s) captured in {self.out_dir} - review and add rules')
         lines.append(f'  outputs: {", ".join(self.outputs) or "none"}')
@@ -124,6 +131,23 @@ def _where(cfg: cfg_mod.Config, target: str) -> str:
     where, path = found
     note = ' - MO2 overwrite: move it into its mod folder' if where == 'overwrite' else ''
     return f'{path} ({where}){note}'
+
+
+def _move_unsaved(plugins: list[str], cfg: cfg_mod.Config, since: float, out: Path) -> list[dict]:
+    """xEdit saves a plugin as <plugin>.save.<time> and then renames it over the plugin. When the rename fails (the
+    game holds the plugin open) the .save file stays in Data, where it does nothing but confuse. Move the ones this
+    run made into its folder (unsaved/): the edit is kept, Data is as it was."""
+    moved = []
+    for name in plugins:
+        for target in cfg.write_targets(name):
+            for f in target.parent.glob(target.name + '.save.*') if target.parent.exists() else []:
+                if f.stat().st_mtime < since - 5:
+                    continue  # not this run's
+                dest = out / 'unsaved' / f.name
+                dest.parent.mkdir(exist_ok=True)
+                shutil.move(str(f), dest)
+                moved.append({'name': f.name, 'from': str(f.parent), 'moved_to': str(dest)})
+    return moved
 
 
 def run(script: str, target: str, *, save: bool = False, masters: list[str] | None = None,
@@ -199,6 +223,11 @@ def run(script: str, target: str, *, save: bool = False, masters: list[str] | No
                     report.outcome = failure
                     (out / 'xedit_log.txt').write_text('\n'.join(log.splitlines()[-40:]), encoding='utf8')
                     break
+            if watcher.failure:
+                # a known error dialog (rules.json, 'fail:'): left untouched; stop xEdit instead of waiting for
+                # someone to close it (a failed save used to sit there until the timeout, then read as done)
+                report.outcome, report.failure = watcher.failure, watcher.failure_text
+                break
             if done_file.exists() and not close_sent:
                 time.sleep(1.0)  # let xEdit finish writing / return from the script
                 if not save:
@@ -227,6 +256,9 @@ def run(script: str, target: str, *, save: bool = False, masters: list[str] | No
     report.events = [asdict(e) for e in watcher.events]
     report.unknown_dialogs = [asdict(e) for e in watcher.unknown]
     if save:
+        report.unsaved = _move_unsaved([target] + list(also_load or []), cfg, t0, out)
+        if report.unsaved and report.outcome == 'done':
+            report.outcome = 'save_error'
         report.saved_to = _where(cfg, target)
     report.outputs = sorted(p.name for p in out.iterdir() if p.suffix in ('.txt',) and p.name not in ('plugins.txt', 'command.txt'))
     (out / 'report.json').write_text(json.dumps(asdict(report), indent=1), encoding='utf8')

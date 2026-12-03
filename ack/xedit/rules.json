@@ -28,6 +28,20 @@
         "Load"
       ],
       "action": "click:OK"
+    },
+    {
+      "name": "Save failed: xEdit could not replace the plugin (the game, or another program, holds it open); its result is left as <plugin>.save.<time>",
+      "title": "Error",
+      "cls": "#32770",
+      "text": "Could not rename .*|One or more errors occured during renaming of saved modules.*",
+      "action": "fail:save_error"
+    },
+    {
+      "name": "Any other error message box (OK only): the run cannot go on as planned; stop it instead of waiting for the timeout",
+      "title": "Error",
+      "cls": "#32770",
+      "buttons": ["OK"],
+      "action": "fail:error_dialog"
     }
   ]
 }

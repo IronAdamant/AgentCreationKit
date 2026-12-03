@@ -66,6 +66,29 @@ class Watcher(unittest.TestCase):
             self.assertTrue(t.is_alive(), 'save-only rule must not fire when save=False')
         self._dismiss(t, result)
 
+    def test_fail_rule_stops_the_run_without_clicking(self):
+        t, result = self._open('ACK test failure')
+        rule = Rule(name='test', title='ACK test failure', text='Save changed', action='fail:save_error')
+        with tempfile.TemporaryDirectory() as d:
+            w = DialogWatcher(os.getpid(), Path(d), save=True, rules=[rule])
+            w.poll()
+            time.sleep(0.3)
+            w.poll()
+            self.assertTrue(t.is_alive(), 'a fail rule must leave the dialog alone')
+            self.assertEqual(w.failure, 'save_error')
+            self.assertIn('Save changed files?', w.failure_text)
+            self.assertEqual(sum(e.kind == 'failure' for e in w.events), 1, 'recorded once, not on every poll')
+        self._dismiss(t, result)
+
+    def test_bundled_rules_know_the_failed_save(self):
+        from ack import win32
+        from ack.xedit.dialogs import load_rules
+        text = r'Could not rename "D:\Data\Sandbox Room.esp" to "D:\Data\FO4Edit Backups\Sandbox Room.esp.backup.1".'
+        box = win32.Window(hwnd=1, pid=0, cls='#32770', title='Error', owner=0,
+                           controls=[win32.Control(2, 'Static', text, True, True), win32.Control(3, 'Button', 'OK', True, True)])
+        rule = next(r for r in load_rules() if r.matches(box))
+        self.assertEqual(rule.action, 'fail:save_error')
+
 
 if __name__ == '__main__':
     unittest.main()
