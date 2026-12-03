@@ -7,12 +7,16 @@ Example config.local.json:
   "xedit_exe": "D:/Tools/FO4Edit/FO4Edit.exe",
   "work_dir": "D:/Tools/AgentCreationKit/runs",
   "ck_region": [0, 0, 1920, 1080],
-  "mo2": {"exe": "D:/MO2/ModOrganizer.exe", "instance": "Fallout 4", "profile": "Default"}
+  "mo2": {"exe": "D:/MO2/ModOrganizer.exe", "instance": "Fallout 4", "profile": "Default"},
+  "game_launch": ["D:/MO2/ModOrganizer.exe", "-i", "Fallout 4", "-p", "Default", "run", "{loader}"]
 }
 "game" picks the profile in ack/games.py (default "fo4"). "ck_region" (optional): the screen rectangle
 [x, y, width, height] the Creation Kit is laid out in, e.g. a 1920x1080 part of an ultrawide screen for recording;
 without it the CK is maximised. "mo2" (optional): run xEdit and the Creation Kit through Mod Organizer 2 and find
-files where MO2 puts them (ack/mo2.py).
+files where MO2 puts them (ack/mo2.py). "game_launch" (optional): the command `ack game launch` starts the game
+with, e.g. through MO2 when you play with it but run the tools on the real Data folder; {loader} is the script
+extender's loader (or the game's exe without one), {exe} the game's exe. Without it: through "mo2" when set, else
+the loader directly.
 
 `python -m ack doctor` checks all of it.
 """
@@ -37,6 +41,7 @@ class Config:
     game: games.Game = games.GAMES['fo4']
     ck_region: tuple[int, int, int, int] | None = None
     mo2: mo2_mod.Instance | None = None
+    game_launch: list[str] | None = None
 
     @property
     def data_dir(self) -> Path:
@@ -85,4 +90,4 @@ def load(path: Path = CONFIG_FILE) -> Config:
     raw = json.loads(path.read_text(encoding='utf8'))
     region = tuple(raw['ck_region']) if raw.get('ck_region') else None
     return Config(Path(raw['game_dir']), Path(raw['xedit_exe']), Path(raw['work_dir']), games.get(raw.get('game', 'fo4')),
-                  region, mo2_mod.load(raw['mo2']) if raw.get('mo2') else None)
+                  region, mo2_mod.load(raw['mo2']) if raw.get('mo2') else None, raw.get('game_launch'))
