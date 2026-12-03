@@ -9,10 +9,14 @@ goes to DIR/<namespace>/, e.g. data/Scripts/MyMod/MyScript.pex.
 Imports, in order: SOURCE, every --import, then the game's vanilla sources (Data/Scripts/Source/Base for Fallout 4,
 unpacked by the Creation Kit). Script Extender sources are left out unless --f4se: a mod that compiles against them
 without meaning to needs the script extender to run (F4SE replaces ScriptObject.psc and others in Scripts/Source).
---debug keeps Debug.Trace calls; release builds (the default) strip them.
+--debug keeps Debug calls; release builds (the default) strip them. In Fallout 4 that is every Debug.* call, the
+player-facing Debug.Notification and Debug.MessageBox included (the whole Debug script is DebugOnly): a release
+compile warns about each such call, since a message that works in a debug build silently vanishes from the release.
+Show player messages with a Message form (MyMessage.Show()) instead.
 """
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -42,6 +46,58 @@ def vanilla_sources(cfg: config.Config) -> Path:
 
 def script_names(source: Path) -> list[str]:
     return [':'.join(p.relative_to(source).with_suffix('').parts) for p in sorted(source.rglob('*.psc'))]
+
+
+PLAYER_FACING = ('Notification', 'MessageBox')
+_DEBUG_CALL = re.compile(r'\bDebug\s*\.\s*(\w+)\s*\(', re.IGNORECASE)
+_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+
+
+def debug_calls(source: Path, scripts: list[str] | None = None) -> dict[str, list[tuple[int, str]]]:
+    """Debug.* calls per script: {script: [(line, function), ...]} (comments and strings skipped)."""
+    found = {}
+    for name in scripts or script_names(source):
+        path = source.joinpath(*name.split(':')).with_suffix('.psc')
+        if not path.exists():
+            continue
+        hits = []
+        block = False
+        for n, line in enumerate(path.read_text(encoding='utf8', errors='replace').splitlines(), 1):
+            code = _STRING.sub('""', line)     # strings out
+            if block:
+                if '}' in code:
+                    block, code = False, code.split('}', 1)[1]
+                else:
+                    continue
+            if '{' in code:
+                head, rest = code.split('{', 1)
+                code = head
+                block = '}' not in rest
+            if ';/' in code:
+                code = code.split(';/', 1)[0]
+            code = code.split(';', 1)[0]
+            hits += [(n, m.group(1)) for m in _DEBUG_CALL.finditer(code)]
+        if hits:
+            found[name] = hits
+    return found
+
+
+def release_warnings(source: Path, scripts: list[str] | None, cfg: config.Config) -> list[str]:
+    """What a release build of these scripts loses: one line per player-facing call, one summary per script for
+    the rest."""
+    if not cfg.game.release_strips_debug:
+        return []
+    out = []
+    for name, hits in debug_calls(source, scripts).items():
+        for n, fn in hits:
+            if fn.lower() in (f.lower() for f in PLAYER_FACING):
+                out.append(f'WARNING {name} line {n}: Debug.{fn} is removed by a release build (-release): the '
+                           f'player will never see it. Use a Message form (.Show()), or compile --debug')
+        rest = [fn for _, fn in hits if fn.lower() not in (f.lower() for f in PLAYER_FACING)]
+        if rest:
+            out.append(f'note {name}: {len(rest)} Debug call(s) ({", ".join(sorted(set(rest)))}) removed by the release '
+                       f'build (compile --debug to keep them)')
+    return out
 
 
 def compile_scripts(source: Path, out: Path, scripts: list[str] | None = None, imports: list[Path] | None = None,
