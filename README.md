@@ -4,6 +4,10 @@
 
 *Sandbox Room 1.1, built hands-free: FO4Edit, the Creation Kit, then in game (sped up).*
 
+**New in 0.3: [watch the 60-second video](docs/ack-0.3.mp4).** The agent launches Fallout 4 through Mod Organizer 2,
+a debug recorder logs every spawn while the game is played (including a bug it caught that is not fixed yet), and ack
+refuses to save a plugin while the game holds it open.
+
 Let your AI coding agent (Claude Code, Codex, Grok Build, ...) build Bethesda game mods: run xEdit scripts
 unattended, drive the Creation Kit (load, open cells, place and move objects, generate navmesh, save), read and
 write plugins, build and edit NIF models, compile Papyrus, pack BA2 archives, and run the game itself to test the
