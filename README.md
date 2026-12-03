@@ -16,6 +16,10 @@ result, with or without Mod Organizer 2. Built while restoring and updating real
 [Sandbox Room](https://www.nexusmods.com/fallout4/mods/109995)), so every feature exists because a real modding task
 needed it.
 
+[![AgentCreationKit 0.3 demo: an AI agent launches, tests and logs its own Fallout 4 mod](https://img.youtube.com/vi/NDNEZNP2XzQ/maxresdefault.jpg)](https://www.youtube.com/watch?v=NDNEZNP2XzQ)
+
+*AgentCreationKit 0.3 driving Sandbox Room 1.3 for Fallout 4.*
+
 **For modders who already work with an AI agent.** You describe the change; the agent makes it with these tools and
 checks the result. Setup is done by the agent too: it asks you for what it cannot find.
 
