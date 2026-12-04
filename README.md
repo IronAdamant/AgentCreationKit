@@ -4,6 +4,13 @@
 
 *Sandbox Room 1.1, built hands-free: FO4Edit, the Creation Kit, then in game (sped up).*
 
+**New in 0.4: the release tools, from shipping CLM 2.2 to Nexus and Bethesda.net (PC, Xbox, PlayStation).**
+Override a base-game record without xEdit (`plugin override`); see every base-game record a plugin changes, and the
+ones identical to the master (`plugin check --overrides --itm`); stage, list and check Xbox archives for the Creation
+Kit's upload (`ack xbox`); check the game folder is back to the release build and the upload texts fit their limits
+and agree with the plugin (`ack release`). Fixed: `build`'s `set` on a base-game record made an override holding
+only that one field.
+
 **New in 0.3: [watch the 60-second video](docs/ack-0.3.mp4).** The agent launches Fallout 4 through Mod Organizer 2,
 a debug recorder logs every spawn while the game is played (including a bug it caught that is not fixed yet), and ack
 refuses to save a plugin while the game holds it open.
@@ -48,6 +55,9 @@ CK, Papyrus and archive commands.
 - **Unknown dialogs are never clicked**: they are captured with a screenshot for review.
 - Every Creation Kit save is **checked**: masters it added, navmeshes missing from the navmesh index, ESL form IDs
   out of range.
+- ack writes **only your own mod**: `plugin override` refuses an official master and keeps the previous version of
+  your plugin; `xbox stage` refuses to overwrite a different file in Data and `xbox unstage` removes exactly what it
+  added.
 
 ## Status
 
@@ -69,7 +79,10 @@ What differs between games lives in one place (`ack/games.py`), so other Creatio
 |---|---|
 | `ack.xedit` | Run FO4Edit/xEdit Pascal scripts unattended: generates the plugin list, launches xEdit, watches its windows, answers only allowlisted dialogs, closes it when the script is done, and returns a report. |
 | `ack.plugin` | Read and write plugin files (`.esp/.esm/.esl`) directly. Lossless: unmodified data is written back byte for byte (`Fallout4.esm`: 1,549,276 records, 331 MB; checked by `tests/test_plugin_roundtrip.py`). |
-| `ack.plugin.check` | Check a plugin for what Creation Kit saves break: masters added since before, navmeshes missing from the navmesh index (NAVI), light-plugin (ESL) IDs out of range. Reads only the plugin. |
+| `ack.plugin.check` | Check a plugin for what Creation Kit saves break: masters added since before, navmeshes missing from the navmesh index (NAVI), light-plugin (ESL) IDs out of range. Lists the base-game records it changes (CLM had renamed a vanilla keyword for nine years without anyone noticing), and with `--itm` the overrides identical to their master. |
+| `ack.plugin.edit` | Add records without xEdit: copy a master's record in as an override (in the right group, header count kept right; refused where a byte copy would point at the wrong files), or a new record with the next free form ID. |
+| `ack.xbox` | Xbox archives for Bethesda.net: stage the mod's files in Data for the Creation Kit's Generate (recorded, never overwriting), write its import list in the CK's own format, check the archives it made (every file, no vanilla scripts it slipped in, textures tiled for Xbox), then take it all out again. |
+| `ack.release` | Before a release: is the game folder the release build (no debug scripts, test plugins, swapped plugins or Xbox archives left), and do the upload texts fit Bethesda.net's and Nexus's limits and agree with the plugin's counts. |
 | `ack.games` | Per-game facts: official masters, xEdit and CK names, My Games folder, light-plugin ID ranges. |
 | `ack.archive` | Extract files from BA2 archives (general and texture archives; textures come out as `.dds`); pack a mod's archives with Archive2, stamped so every PC game version reads them; show an archive's version, files and texture tile modes. |
 | `ack.papyrus` | Compile a mod's Papyrus scripts with the Creation Kit's compiler, against the vanilla sources only (F4SE's only when asked). |
@@ -112,7 +125,29 @@ python -m ack game launch --coc MyTestCell                   # start the game an
 python -m ack game console "tgm" "player.moveto MyRef01" --shot console.png
 python -m ack game shot here.png                             # then status, key e, quit
 python -m ack recorder new "MyMod.esp" --namespace MyModDebug --source source/User --out work
+python -m ack plugin check "MyMod.esp" --overrides --itm     # every base-game record it changes; identical ones
+python -m ack plugin override "MyMod.esp" Player_Default_MT --from Fallout4.esm   # copy in as an override
+python -m ack xbox stage stage --plugin "MyMod.esp"         # then Generate in the CK, Import the list it prints
+python -m ack xbox check stage --plugin "MyMod.esp"         # before uploading; then: ack xbox unstage --plugin ...
+python -m ack release data stage --plugin "dist/MyMod.esp" --absent "MyMod - Debug.esp"
+python -m ack release texts docs/release/*.txt --plugin "MyMod.esp" --count "Parryin'=OMOD:FULL:*Parryin'*"
 ```
+
+Overriding a base-game record and changing it in Python (CLM's sprint test, doubling the player's sprint speed):
+
+```python
+import struct
+from ack.plugin import Plugin
+from ack.plugin.edit import override
+fo4, mod = Plugin.load(data / 'Fallout4.esm'), Plugin.load(data / 'MyMod.esp')
+r = override(mod, fo4, 'Player_Default_MT')
+speeds = list(struct.unpack('<28f', r.get('SPED').data))
+speeds[11] *= 2                                   # forward sprint
+r.set('SPED', struct.pack('<28f', *speeds))
+mod.save(data / 'MyMod.esp')
+```
+
+Or with xEdit, in a `build` spec: `override | @Player_Default_MT`, then `set` its fields.
 
 Building a model in Python, e.g. a door leaf made into a closed slab that slides inside its wall:
 
@@ -266,8 +301,9 @@ the CK exe and main window class, the My Games folder and custom ini, light-plug
 
 ## Roadmap
 
-- Record editing helpers on top of `ack.plugin` (copy/create records, FormID allocation, master handling),
-  so common edits no longer need xEdit at all; xEdit stays as the independent validator.
+- Record editing on top of `ack.plugin`: overrides and new records are in (0.4); still to come, adding a master
+  (renumbering the plugin's own records) and decoding fields by name, so common edits need no xEdit at all. xEdit
+  stays as the independent validator.
 - An MCP server exposing these tools to any agent.
 - Mod Organizer 2: verify saving xEdit runs and the Creation Kit through MO2.
 - `ack.nif`: collision shapes (bhkPhysicsSystem) built to match new geometry, not only kept from the template.
@@ -275,6 +311,20 @@ the CK exe and main window class, the My Games folder and custom ini, light-plug
 - `ack.ck`: gizmo moves in the render window.
 - Verify `ack.ck`'s save-prompt answer on close with unsaved changes (closing has so far always found nothing to
   save; terminating covers it either way).
+
+## Contributing
+
+Every command here exists because a real modding task needed it, and the best additions will come the same way:
+from your mod, your game, your setup. Issues and pull requests are welcome, especially:
+
+- a run on another game (Skyrim SE, Fallout 76's tools, Starfield): what worked, what a profile in `ack/games.py`
+  needed;
+- a dialog xEdit or the Creation Kit showed that ack did not know (the run folder keeps its screenshot and text);
+- something you had to do by hand that ack could have done or checked.
+
+Keep to what keeps people's work safe (AGENTS.md, Rules): read-only unless asked, nothing clicked blind, only the
+user's own mod written. Add a test that needs no game files where you can (`tests/`), and say what you checked on a
+real game.
 
 ## License
 

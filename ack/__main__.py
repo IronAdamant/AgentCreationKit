@@ -5,7 +5,10 @@
     python -m ack xedit run <script> <plugin> [--save] [--timeout S]
     python -m ack xedit scripts
     python -m ack plugin info <path>
-    python -m ack plugin check <path> [--masters M ...]
+    python -m ack plugin check <path> [--masters M ...] [--overrides] [--itm]
+    python -m ack plugin override <path> <record> ... --from <master>
+    python -m ack xbox stage|achlist|check|unstage ...   Xbox archives for Bethesda.net
+    python -m ack release data|texts ...                  checks before a release
     python -m ack papyrus compile <source> --out DIR [script ...]
     python -m ack ba2 extract <archive> <pattern>... --out DIR
     python -m ack ba2 pack <root> <out.ba2> [folder ...] [--textures]
@@ -70,7 +73,7 @@ def cmd_xedit_scripts(a):
 
 def cmd_plugin_info(a):
     from .plugin import Plugin
-    p = Plugin.load(a.path)
+    p = Plugin.load(_data_path(a.path))
     counts = Counter(r.sig for r in p.records())
     own = sum(1 for r in p.records() if p.is_own(r.formid))
     total = sum(counts.values())
@@ -93,6 +96,32 @@ def cmd_plugin_dump(a):
             print(f'error: {e.args[0]}')
             code = 1
     return code
+
+
+def cmd_plugin_override(a):
+    import shutil
+    from . import config
+    from .plugin import Plugin
+    from .plugin.edit import EditError, override
+    cfg = config.load()
+    path = _data_path(a.path)
+    if path.name.lower() in (m.lower() for m in cfg.game.masters):
+        print(f'refused: {path.name} is an official master; ack only writes your own mod')
+        return 2
+    p, master = Plugin.load(path), Plugin.load(_data_path(a.source))
+    try:
+        made = [override(p, master, what, replace=a.replace) for what in a.records]
+    except EditError as e:
+        print(f'error: {e}')
+        return 1
+    backup = cfg.work_dir / 'backups' / f'{time.strftime("%Y%m%d-%H%M%S")} {path.name}'
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, backup)
+    p.save(path)
+    for r in made:
+        print(f'override {r.sig} {r.edid or "(no editor ID)"} {r.formid:08X}')
+    print(f'{path} written (the previous version: {backup})')
+    return 0
 
 
 def cmd_nif_dump(a):
@@ -219,7 +248,12 @@ def cmd_ba2_info(a):
 def cmd_plugin_check(a):
     from . import games
     from .plugin.check import check
-    report = check(_data_path(a.path), games.get(a.game) if a.game else None, a.masters)
+    itm = None
+    if a.itm:
+        from . import config
+        itm = config.load().data_dir
+    report = check(_data_path(a.path), games.get(a.game) if a.game else None, a.masters,
+                   list_overrides=a.overrides, itm_data=itm)
     print(report.summary())
     return 0 if report.ok else 1
 
@@ -368,6 +402,39 @@ def cmd_ck_run(a):
     return code
 
 
+def cmd_xbox(a):
+    from . import xbox
+    if a.cmd == 'stage':
+        print(xbox.stage(Path(a.root), a.plugin))
+    elif a.cmd == 'achlist':
+        print(f'{a.out}: {xbox.write_achlist(Path(a.root), Path(a.out))} files')
+    elif a.cmd == 'unstage':
+        print(xbox.unstage(a.plugin, Path(a.keep) if a.keep else None))
+    elif a.cmd == 'check':
+        rep = xbox.check(Path(a.root), a.plugin, Path(a.dir) if a.dir else None)
+        print(rep.summary())
+        return 0 if rep.ok else 1
+    return 0
+
+
+def cmd_release(a):
+    from . import release
+    if a.cmd == 'data':
+        rep = release.check_data(Path(a.root) if a.root else None, [Path(p) for p in a.plugin], a.absent)
+    else:
+        limits = {}
+        for spec in a.limit:
+            pattern, _, n = spec.rpartition('=')
+            if not pattern or not n.isdigit():
+                raise SystemExit(f'--limit {spec!r}: expected GLOB=N, e.g. "*tagline*=180"')
+            limits[pattern] = int(n)
+        rules = [release.CountRule.parse(c) for c in a.count]
+        rep = release.check_texts([Path(f) for f in a.files], limits, _data_path(a.plugin) if a.plugin else None,
+                                  rules)
+    print(rep.summary())
+    return 0 if rep.ok else 1
+
+
 def cmd_papyrus_log(a):
     from ack.game import papyrus_log
     if a.state:
@@ -418,10 +485,23 @@ def build_parser() -> argparse.ArgumentParser:
     du.add_argument('path', help='plugin path, or a file name in the Data folder')
     du.add_argument('records', nargs='+', help='editor IDs, or form IDs in hex as stored in the file')
     du.set_defaults(func=cmd_plugin_dump)
-    ch = p.add_parser('check', help='masters, navmesh index and light-plugin ID range: the things a CK save breaks')
+    ov = p.add_parser('override', help="copy a master's records into your plugin as overrides (no xEdit): "
+                                       "then change them in Python, or with xEdit's build `set`")
+    ov.add_argument('path', help='your plugin: a path, or a file name in the Data folder')
+    ov.add_argument('records', nargs='+', help='editor IDs, or form IDs in hex as stored in the master')
+    ov.add_argument('--from', dest='source', required=True, help='the file the records come from, e.g. Fallout4.esm')
+    ov.add_argument('--replace', action='store_true', help='replace an override the plugin already has with a '
+                                                           'fresh copy')
+    ov.set_defaults(func=cmd_plugin_override)
+    ch = p.add_parser('check', help='masters, navmesh index, light-plugin ID range (the things a CK save breaks), '
+                                    'and the base-game records the plugin changes')
     ch.add_argument('path', help='plugin path, or a file name in the Data folder')
     ch.add_argument('--masters', nargs='+', metavar='MASTER', help='the exact master list it must have')
     ch.add_argument('--game', help='game profile (default: config.local.json)')
+    ch.add_argument('--overrides', action='store_true', help='list every base-game record it changes (default: '
+                                                             'a count per type and the first 10)')
+    ch.add_argument('--itm', action='store_true', help="also load its masters from the game's Data folder and "
+                                                       'warn about overrides identical to the master (slower)')
     ch.set_defaults(func=cmd_plugin_check)
 
     nf = sub.add_parser('nif', help='NIF models').add_subparsers(dest='cmd', required=True)
@@ -552,6 +632,45 @@ def build_parser() -> argparse.ArgumentParser:
     rn_.add_argument('--out', required=True, help='where the build spec goes (e.g. work)')
     rn_.add_argument('--log', help='user log name (default: the namespace)')
     rn_.set_defaults(func=cmd_recorder)
+
+    xb = sub.add_parser('xbox', help="Xbox archives for Bethesda.net: stage files for the Creation Kit's Generate, "
+                                     'its import list, check what it made, unstage').add_subparsers(dest='cmd',
+                                                                                                   required=True)
+    xs = xb.add_parser('stage', help='copy ROOT into Data for Generate (recorded, refuses to overwrite) and write '
+                                     'the import list')
+    xa = xb.add_parser('achlist', help="write Generate's import list (the CK's format) for ROOT")
+    xa.add_argument('--out', required=True)
+    xc = xb.add_parser('check', help='check the _xbox archives: every file of ROOT, nothing else (vanilla scripts '
+                                     'Generate adds), textures tiled for Xbox')
+    xc.add_argument('--dir', help="folder holding the archives (default: the game's Data)")
+    xu = xb.add_parser('unstage', help='remove the staged files from Data and move the _xbox archives out')
+    xu.add_argument('--keep', help='where the _xbox archives go (default: work_dir/xbox/<plugin>)')
+    for p_ in (xs, xa, xc):
+        p_.add_argument('root', help="the mod's loose files laid out like Data (as in its PC archives)")
+    for p_ in (xs, xc, xu):
+        p_.add_argument('--plugin', required=True, help='the plugin the archives belong to, e.g. "My Mod.esp"')
+    for p_ in xb.choices.values():
+        p_.set_defaults(func=cmd_xbox)
+
+    rl = sub.add_parser('release', help='checks before a release: the game folder, the upload texts'
+                        ).add_subparsers(dest='cmd', required=True)
+    rd = rl.add_parser('data', help="is Data the release build: loose files, plugins, no test files, no Xbox "
+                                    'archives or staging left')
+    rd.add_argument('root', nargs='?', help="the release's loose files laid out like Data")
+    rd.add_argument('--plugin', action='append', default=[], metavar='PATH',
+                    help='a release plugin (e.g. dist/PC/MyMod.esp): its copy in Data must be identical')
+    rd.add_argument('--absent', action='append', default=[], metavar='NAME',
+                    help='a file that must not be in Data (a test plugin)')
+    rt = rl.add_parser('texts', help='upload texts: length limits (Bethesda.net 1,988 and 180, Nexus 255), and '
+                                     'numbers next to a phrase against the plugin')
+    rt.add_argument('files', nargs='+')
+    rt.add_argument('--limit', action='append', default=[], metavar='GLOB=N',
+                    help='a limit for files whose name matches GLOB (also: a name ending in _N)')
+    rt.add_argument('--plugin', help='the plugin to count in, for --count')
+    rt.add_argument('--count', action='append', default=[], metavar='KEY=SIG:FIELD:GLOB',
+                    help="e.g. \"Parryin'=OMOD:FULL:CLM: Parryin' (*\": numbers near KEY must be that count")
+    for p_ in rl.choices.values():
+        p_.set_defaults(func=cmd_release)
 
     pl = sub.add_parser('papyrus-log', help="switch the game's Papyrus script log on/off (its custom ini, e.g. Fallout4Custom.ini)")
     pl.add_argument('state', nargs='?', choices=['on', 'off'], help='omit to show the current state')

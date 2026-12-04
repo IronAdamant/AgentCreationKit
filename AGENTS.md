@@ -55,6 +55,8 @@ can lose their work. Keep it that way: the rules below are what makes that true.
 | Where a file really is (MO2: which mod) | `python -m ack where "MyMod.esp" Scripts/MyMod/X.pex` |
 | A plugin's records and masters | `python -m ack plugin info MyMod.esp` |
 | Check a plugin after any CK save | `python -m ack plugin check MyMod.esp --masters Fallout4.esm` |
+| Which base-game records a mod changes (and identical ones) | `python -m ack plugin check MyMod.esp --overrides --itm` |
+| Override a base-game record (then change it) | `python -m ack plugin override MyMod.esp Player_Default_MT --from Fallout4.esm`, or `override` in a `build` spec |
 | Learn a record's xEdit field paths before editing | `python -m ack xedit run dump_records MyMod.esp --param RECORDS=EDID1,EDID2` |
 | Edit records (properties, text, effects, fields, positions) | `apply_edits` with an EDITS file, `--save` |
 | Build a plugin from a spec (records, placed objects, terminals, scripts) | `build` with a SPEC file, `--save` |
@@ -67,6 +69,9 @@ can lose their work. Keep it that way: the rules below are what makes that true.
 | Debug scripts in game | `python -m ack papyrus-log on`, the user plays, read the log, then `papyrus-log off` |
 | Pack the release archives | `python -m ack ba2 pack stage "dist/MyMod - Main.ba2"` and `... --textures` |
 | Look inside an archive | `python -m ack ba2 info X.ba2 --files`; `ba2 extract` for vanilla assets |
+| Xbox archives for a Bethesda.net upload | `python -m ack xbox stage stage --plugin MyMod.esp`; the user Generates in the CK; `xbox check`; `xbox unstage` |
+| Is the game folder the release build again | `python -m ack release data stage --plugin dist/MyMod.esp --absent "MyMod - Debug.esp"` |
+| Upload texts: limits, numbers against the plugin | `python -m ack release texts docs/release/*.txt --plugin MyMod.esp --count "KEY=SIG:FIELD:GLOB"` |
 | Read one record (positions, scale, faction relations, scripts, links) | `python -m ack plugin dump MyMod.esp MyRef01 0x01000F2A` |
 | Look inside a model (nodes, collision, shapes, bounds) | `python -m ack nif dump path/to/model.nif [--blocks] [--strings]` |
 | Make or change a model | Python: `ack.nif` (`scene`: nodes, children, collision, controllers, shape geometry; `geometry`: quads and boxes lit the right way) |
@@ -87,6 +92,8 @@ loose assets as they go in Data), the spec or edits files that build the plugin,
 3. Use the Creation Kit only for what needs it (navmesh, looking at a layout), and check every save.
 4. The user tests in game. Write the test steps as a checklist; turn on the Papyrus log when a script misbehaves.
 5. Pack the archives (`ba2 pack`) and package the release (the mod's own script: FOMOD, readme).
+6. Before the user uploads: `release data` (the game folder is the release build: testing leaves debug scripts,
+   test plugins and swapped plugins behind), `release texts` (lengths, counts), and for Xbox `ack xbox`.
 
 ## Things that will catch you out
 
@@ -104,7 +111,14 @@ loose assets as they go in Data), the spec or edits files that build the plugin,
 - **Game versions**: the old-gen game (1.10.163) cannot read BA2 version 8, which the next-gen Archive2 writes;
   `ba2 pack` stamps version 1, which every PC version reads.
 - **Consoles**: Xbox archives must come from the Creation Kit's Generate when uploading to Bethesda.net (Archive2's
-  Xbox format shows pink textures). PlayStation allows no custom scripts or assets.
+  Xbox format shows pink textures). Generate packs loose files from Data and slips in vanilla scripts the mod's
+  scripts use (Form.pex, ScriptObject.pex: F4SE's loose copies), which would replace the console's own: `ack xbox`
+  stages the files, writes the list to Import, and checks the archives before upload. PlayStation allows no custom
+  scripts or assets.
+- **Overrides**: a byte copy of a master's record is only right when the master's files sit at the same positions
+  in your plugin's master list; `plugin override` refuses otherwise (use `build`'s `override`, which renumbers).
+  Check what a mod overrides now and then (`plugin check --overrides`): a stray override of a base-game record can
+  sit unnoticed for years.
 - **Papyrus**: scripts are compiled against the vanilla sources only, so the mod never needs F4SE by accident;
   `--f4se` is for mods meant to need it. In Fallout 4 a release build (`-release`) strips **every** `Debug.` call,
   `Debug.Notification` and `Debug.MessageBox` included: the whole Debug script is DebugOnly. `papyrus compile`

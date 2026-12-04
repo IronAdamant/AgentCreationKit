@@ -9,6 +9,11 @@
     header   | PATH | VALUE                  set a field of the current plugin's file header (CNAM author,
                                              SNAM description)
     copy     | SOURCE | NEW_EDID             copy a record (any loaded plugin) into the current plugin as new
+    override | SOURCE                        copy a master's record (vanilla, DLC, another mod) into the current
+                                             plugin as an override, adding the masters it needs (no dialog); then
+                                             `set` its fields. Kept if the plugin already overrides it. @EDID copies
+                                             the original record; FILE:XXXXXX copies that file's version of it.
+                                             (`set` on a master's record also overrides it; `override` says so)
     new      | SIG | NEW_EDID                create an empty record
     set      | EDID | PATH | VALUE           set a field by xEdit path, adding missing parts on the way
     remove   | EDID | PATH                   remove a field if present
@@ -231,7 +236,10 @@ begin
       Result := OverrideByIndex(m, i);
       Exit;
     end;
-  Result := wbCopyElementToFile(r, cur, False, False);
+  // Deep copy. A shallow one is an empty record (MOVT: 0 of 5 subrecords; CELL: 2 of 8), so a `set` on it wiped
+  // every other field of the base game's record. As an override (not new) even a cell's deep copy is the cell
+  // record alone: what is placed in it is not copied (checked on QASmoke, 2026-12-04).
+  Result := wbCopyElementToFile(r, cur, False, True);
 end;
 
 procedure OpFile(name: string);
@@ -263,6 +271,29 @@ begin
   SetEditorID(r, edid);
   Remember(edid, r);
   log.Add('copied ' + src + ' -> ' + edid);
+end;
+
+procedure OpOverride(src: string);
+var
+  s, r, srcFile: IInterface;
+  i: integer;
+begin
+  s := Token(src);
+  if not Assigned(s) then
+    Exit;
+  if Copy(src, 1, 1) = '@' then
+    s := MasterOrSelf(s);  // @EDID: the original record, not whichever mod loaded last changed it
+  if Equals(GetFile(MasterOrSelf(s)), cur) then begin
+    Err(src + ' is the current plugin''s own record, not a master''s');
+    Exit;
+  end;
+  // the record's file and its masters, added the way `master` does: AddRequiredElementMasters asks in a dialog
+  srcFile := GetFile(s);
+  for i := 0 to MasterCount(srcFile) - 1 do
+    AddMasterIfMissing(cur, GetFileName(MasterByIndex(srcFile, i)));
+  AddMasterIfMissing(cur, GetFileName(srcFile));
+  r := InCur(s);
+  log.Add('override ' + src + ' (' + IntToHex(FormID(r), 8) + ')');
 end;
 
 procedure OpNew(sig, edid: string);
@@ -823,6 +854,7 @@ begin
     else if op = 'master' then AddMasterIfMissing(cur, Field(line, 1))
     else if op = 'header' then OpHeader(Field(line, 1), Field(line, 2))
     else if op = 'copy' then OpCopy(Field(line, 1), Field(line, 2))
+    else if op = 'override' then OpOverride(Field(line, 1))
     else if op = 'new' then OpNew(Field(line, 1), Field(line, 2))
     else if op = 'set' then OpSet(Field(line, 1), Field(line, 2), Field(line, 3))
     else if op = 'remove' then OpRemove(Field(line, 1), Field(line, 2))

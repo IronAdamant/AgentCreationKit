@@ -55,9 +55,12 @@ def _default_game() -> games.Game:
 
 
 def check(path: str | Path, game: games.Game | None = None, expected_masters: list[str] | None = None,
-          masters_before: list[str] | None = None) -> CheckReport:
+          masters_before: list[str] | None = None, list_overrides: bool = False,
+          itm_data: Path | None = None) -> CheckReport:
     """expected_masters: the exact master list the plugin must have. masters_before: its masters before an edit
-    (a CK save); any master added since is an error."""
+    (a CK save); any master added since is an error. list_overrides: list every base-game record the plugin
+    changes, not only a count per type. itm_data: the Data folder to load the masters from, to find overrides
+    identical to the master's record (ITMs)."""
     game = game or _default_game()
     path = Path(path)
     report = CheckReport(path.name)
@@ -72,7 +75,68 @@ def check(path: str | Path, game: games.Game | None = None, expected_masters: li
     _check_navmesh_index(report, p)
     if game.light_plugins and (p.header.flags & FLAG_ESL or path.suffix.lower() == '.esl'):
         _check_light(report, game, p)
+    _check_overrides(report, game, p, list_overrides, itm_data)
     return report
+
+
+def _check_overrides(report, game, p: Plugin, list_all: bool, itm_data: Path | None) -> None:
+    """Which base-game records the plugin changes. A mod can carry one for years without anyone noticing (CLM
+    renamed the base game's legendary slot keyword from 2017 to 2026), and each one is a conflict with every other
+    mod that changes the same record."""
+    official = {m.lower() for m in game.masters}
+    over = [r for r in p.records() if not p.is_own(r.formid) and p.owner_of(r.formid).lower() in official]
+    if not over:
+        report.add('info', 'changes no base-game records')
+        return
+    by_sig = Counter(r.sig for r in over)
+    report.add('info', f'changes {len(over)} base-game record(s): ' +
+               ', '.join(f'{sig} {n}' for sig, n in by_sig.most_common()))
+    named = [r for r in over if r.sig not in _PLACED]
+    shown = named if list_all else named[:10]
+    for r in shown:
+        report.add('info', f'  overrides {r.sig} {r.edid or "(no editor ID)"} {r.formid:08X} '
+                           f'({p.owner_of(r.formid)})')
+    if len(named) > len(shown):
+        report.add('info', f'  ... {len(named) - len(shown)} more (--overrides lists them all)')
+    if itm_data is not None:
+        _check_itm(report, p, over, Path(itm_data))
+
+
+# Placed things and their containers: a mod that builds in the world overrides cells by the hundred, so they are
+# counted, not listed.
+_PLACED = {'CELL', 'WRLD', 'REFR', 'ACHR', 'PGRE', 'PMIS', 'PARW', 'PBAR', 'PBEA', 'PCON', 'PFLA', 'PHZD', 'NAVM',
+           'LAND', 'NAVI'}
+
+
+def _check_itm(report, p: Plugin, over: list, data: Path) -> None:
+    """Overrides identical to the version they replace (the last master before the plugin that has the record):
+    they change nothing but can undo another mod's change to it."""
+    wanted: dict[str, set[int]] = {}
+    for r in over:
+        wanted.setdefault(p.owner_of(r.formid), set()).add(r.formid)
+    latest: dict[int, bytes] = {}
+    for idx, name in enumerate(p.masters):
+        path = data / name
+        if not path.exists():
+            report.add('warning', f'ITM check: {name} not found in {data}')
+            continue
+        m = Plugin.load(path)
+        files = [f.lower() for f in m.masters + [m.name]]
+        local = {}                      # the plugin's form ID -> the master's own numbering of it
+        for fid in (f for fids in wanted.values() for f in fids):
+            owner = p.owner_of(fid).lower()
+            if owner in files:
+                local[(files.index(owner) << 24) | (fid & 0xFFFFFF)] = fid
+        for r in m.records():
+            fid = local.get(r.formid)
+            if fid is not None:
+                latest[fid] = r.data()
+    itm = [r for r in over if latest.get(r.formid) == r.data()]
+    for r in itm:
+        report.add('warning', f'identical to master (ITM): {r.sig} {r.edid or "(no editor ID)"} {r.formid:08X} - '
+                              'it changes nothing, but undoes any change a mod loaded earlier makes to it')
+    if not itm:
+        report.add('info', 'no override is identical to its master (ITM)')
 
 
 def _check_masters(report, game, masters, expected, before) -> None:
