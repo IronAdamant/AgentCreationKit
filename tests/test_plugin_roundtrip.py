@@ -7,7 +7,7 @@ from pathlib import Path
 from ack.plugin import Plugin
 
 DATA = Path(os.environ.get('ACK_GAME_DATA', 'D:/Steam/steamapps/common/Fallout 4/Data'))
-SAMPLES = ['Custom Legendary Modifications Remade.esp', 'DLCRobot.esm', 'DLCCoast.esm']
+SAMPLES = ['Fallout4.esm', 'Custom Legendary Modifications Remade.esp', 'DLCRobot.esm', 'DLCCoast.esm']
 
 
 def available():

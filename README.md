@@ -68,7 +68,7 @@ What differs between games lives in one place (`ack/games.py`), so other Creatio
 | Module | Purpose |
 |---|---|
 | `ack.xedit` | Run FO4Edit/xEdit Pascal scripts unattended: generates the plugin list, launches xEdit, watches its windows, answers only allowlisted dialogs, closes it when the script is done, and returns a report. |
-| `ack.plugin` | Read and write plugin files (`.esp/.esm/.esl`) directly. Lossless: unmodified data is written back byte-for-byte (verified on `Fallout4.esm`, 1.5M records). |
+| `ack.plugin` | Read and write plugin files (`.esp/.esm/.esl`) directly. Lossless: unmodified data is written back byte for byte (`Fallout4.esm`: 1,549,276 records, 331 MB; checked by `tests/test_plugin_roundtrip.py`). |
 | `ack.plugin.check` | Check a plugin for what Creation Kit saves break: masters added since before, navmeshes missing from the navmesh index (NAVI), light-plugin (ESL) IDs out of range. Reads only the plugin. |
 | `ack.games` | Per-game facts: official masters, xEdit and CK names, My Games folder, light-plugin ID ranges. |
 | `ack.archive` | Extract files from BA2 archives (general and texture archives; textures come out as `.dds`); pack a mod's archives with Archive2, stamped so every PC game version reads them; show an archive's version, files and texture tile modes. |
